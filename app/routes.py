@@ -57,19 +57,23 @@ def add_to_cart():
     product_id = data.get("product_id")
     quantity = data.get("quantity", 1)
 
-    if not product_id:
+    if product_id is None:
         return jsonify({"error": "product_id is required"}), 400
+    if not isinstance(product_id, int):
+        return jsonify({"error": "product_id must be an integer"}), 400
     if not isinstance(quantity, int) or quantity < 1:
         return jsonify({"error": "quantity must be a positive integer"}), 400
 
     product = db.session.get(Product, product_id)
     if not product:
         return jsonify({"error": "Product not found"}), 404
-    if product.stock < quantity:
+
+    # If the product is already in the cart, check combined quantity
+    existing = CartItem.query.filter_by(product_id=product_id).first()
+    required = (existing.quantity + quantity) if existing else quantity
+    if product.stock < required:
         return jsonify({"error": "Insufficient stock"}), 400
 
-    # If the product is already in the cart, increase the quantity
-    existing = CartItem.query.filter_by(product_id=product_id).first()
     if existing:
         existing.quantity += quantity
         db.session.commit()
@@ -92,16 +96,20 @@ def update_cart_item(item_id):
         return jsonify({"error": "Request body is required"}), 400
 
     quantity = data.get("quantity")
+    if quantity is None:
+        return jsonify({"error": "quantity is required"}), 400
     if not isinstance(quantity, int) or quantity < 1:
         return jsonify({"error": "quantity must be a positive integer"}), 400
 
     product = db.session.get(Product, cart_item.product_id)
-    if product and product.stock < quantity:
+    if not product:
+        return jsonify({"error": "Product no longer exists"}), 404
+    if product.stock < quantity:
         return jsonify({"error": "Insufficient stock"}), 400
 
     cart_item.quantity = quantity
     db.session.commit()
-    return jsonify(cart_item.to_dict())
+    return jsonify(cart_item.to_dict()), 200
 
 
 @cart_bp.route("/api/cart/<int:item_id>", methods=["DELETE"])
@@ -132,8 +140,10 @@ def place_order():
     for ci in cart_items:
         product = db.session.get(Product, ci.product_id)
         if not product:
+            db.session.rollback()
             return jsonify({"error": f"Product id {ci.product_id} not found"}), 404
         if product.stock < ci.quantity:
+            db.session.rollback()
             return (
                 jsonify(
                     {"error": f"Insufficient stock for '{product.name}'"}
